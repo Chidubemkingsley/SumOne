@@ -13,7 +13,11 @@ import {
   TriangleAlert,
 } from "lucide-react";
 import type { ExecutionWallet } from "@/lib/wallet/use-execution-wallet";
-import type { GroupSnapshot, HealthResponse } from "@/lib/pmamm/types";
+import type {
+  GroupDirectoryResponse,
+  GroupSnapshot,
+  HealthResponse,
+} from "@/lib/pmamm/types";
 import type { PublicRuntimeConfig } from "@/lib/config";
 import {
   compactAddress,
@@ -21,6 +25,7 @@ import {
 } from "@/lib/format";
 import { BrandLockup } from "./brand";
 import { ConnectWalletButton } from "./connect-wallet";
+import { GroupSwitcherButton } from "./group-switcher";
 import { Pill, Skeleton } from "./ui";
 import { WalletCard } from "./wallet-card";
 
@@ -70,15 +75,21 @@ export function Sidebar({
   health,
   wallet,
   publicConfig,
+  directory,
+  selectedGroupPda,
+  onOpenSwitcher,
 }: {
   snapshot: GroupSnapshot | null;
   health: HealthResponse | null;
   wallet: ExecutionWallet;
   publicConfig: PublicRuntimeConfig;
+  directory: GroupDirectoryResponse | null;
+  selectedGroupPda: string | null;
+  onOpenSwitcher: () => void;
 }) {
   const [active, setActive] = useActiveSection();
   const cluster = publicConfig.cluster;
-  const groupPda = snapshot?.groupPda;
+  const groupPda = snapshot?.groupPda ?? selectedGroupPda;
   const programId = snapshot?.programId ?? publicConfig.programId;
 
   return (
@@ -87,8 +98,14 @@ export function Sidebar({
         <BrandLockup />
       </div>
 
-      <div className="mt-4 px-1">
+      <div className="mt-4 space-y-2 px-1">
         <ConnectWalletButton />
+        <GroupSwitcherButton
+          activeName={snapshot?.name ?? null}
+          activeGroupPda={groupPda ?? null}
+          directory={directory}
+          onOpen={onOpenSwitcher}
+        />
       </div>
 
       <div className="mt-6 px-1">

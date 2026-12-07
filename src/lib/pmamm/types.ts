@@ -147,6 +147,30 @@ export interface GroupSnapshot {
   staleReason: string | null;
 }
 
+export interface GroupSummary {
+  groupPda: string;
+  groupId: string;
+  name: string;
+  authority: string;
+  legCount: number;
+  startTs: number;
+  endTs: number;
+  secondsLeft: number;
+  resolved: boolean;
+  winningLeg: number | null;
+  totalSeededBps: number;
+  status: "active" | "expired" | "resolved";
+  isDefault: boolean;
+}
+
+export interface GroupDirectoryResponse {
+  groups: GroupSummary[];
+  defaultGroupPda: string | null;
+  fetchedAt: number;
+  readMs: number;
+  cacheHit: boolean;
+}
+
 export interface ApiErrorBody {
   error: string;
   code: string;

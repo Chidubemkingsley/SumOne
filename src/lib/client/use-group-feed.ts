@@ -13,7 +13,7 @@ interface FetchOptions {
   silent?: boolean;
 }
 
-export function useGroupFeed() {
+export function useGroupFeed(groupPda: string | null = null) {
   const [snapshot, setSnapshot] = useState<GroupSnapshot | null>(null);
   const [history, setHistory] = useState<HistoryPoint[]>([]);
   const [loading, setLoading] = useState(true);
@@ -23,6 +23,7 @@ export function useGroupFeed() {
   const [lastAttemptAt, setLastAttemptAt] = useState<number | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
+  const lastTargetRef = useRef<string | null>(groupPda);
 
   const refresh = useCallback(
     async (opts: FetchOptions = {}): Promise<GroupSnapshot | null> => {
@@ -34,10 +35,12 @@ export function useGroupFeed() {
       setLastAttemptAt(Date.now());
 
       try {
-        const query = opts.fresh
-          ? `?fresh=1&t=${Date.now()}`
-          : `?t=${Date.now()}`;
-        const res = await fetch(`/api/group${query}`, {
+        const params = new URLSearchParams();
+        if (opts.fresh) params.set("fresh", "1");
+        if (groupPda) params.set("group", groupPda);
+        params.set("t", String(Date.now()));
+
+        const res = await fetch(`/api/group?${params.toString()}`, {
           method: "GET",
           cache: "no-store",
           signal: controller.signal,
@@ -58,6 +61,7 @@ export function useGroupFeed() {
           const setup = err?.setup?.length
             ? ` ${err.setup.join(" → ")}`
             : "";
+          setErrorCode(err?.code ?? null);
           throw new Error(`${message}${detail}${setup}`);
         }
 
@@ -92,7 +96,6 @@ export function useGroupFeed() {
         const message =
           err instanceof Error ? err.message : "Failed to read the group.";
         setError(message);
-        setErrorCode(null);
         return null;
       } finally {
         if (mountedRef.current) {
@@ -101,11 +104,19 @@ export function useGroupFeed() {
         }
       }
     },
-    [],
+    [groupPda],
   );
 
   useEffect(() => {
     mountedRef.current = true;
+    if (lastTargetRef.current !== groupPda) {
+      lastTargetRef.current = groupPda;
+      setSnapshot(null);
+      setHistory([]);
+      setError(null);
+      setErrorCode(null);
+      setLoading(true);
+    }
     void refresh({ silent: false });
 
     const tick = () => {
@@ -127,7 +138,7 @@ export function useGroupFeed() {
       document.removeEventListener("visibilitychange", onVisibility);
       abortRef.current?.abort();
     };
-  }, [refresh]);
+  }, [groupPda, refresh]);
 
   return {
     snapshot,

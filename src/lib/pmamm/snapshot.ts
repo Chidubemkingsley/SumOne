@@ -13,12 +13,16 @@ import { fetchMarkets, marketState } from "./pm-amm-helpers";
 import { redactRpcSecrets } from "./redact";
 import type {
   CoherenceStatus,
+  GroupDirectoryResponse,
   GroupSnapshot,
+  GroupSummary,
   OutcomeView,
   Recommendation,
 } from "./types";
 
 const CACHE_TTL_MS = 4_000;
+const DIRECTORY_CACHE_TTL_MS = 15_000;
+const MAX_CACHED_GROUPS = 32;
 /** A transient RPC failure may serve the last good snapshot for this long. */
 const STALE_TTL_MS = 120_000;
 
@@ -71,15 +75,35 @@ interface CacheEntry {
   snapshot: GroupSnapshot;
 }
 
-interface InFlightEntry {
+interface DirectoryCacheEntry {
   key: string;
-  promise: Promise<GroupSnapshot>;
+  at: number;
+  directory: GroupDirectoryResponse;
 }
 
 const globalStore = globalThis as unknown as {
-  __sumoneSnapshotCache?: CacheEntry;
-  __sumoneSnapshotInFlight?: InFlightEntry;
+  __sumoneSnapshotCacheMap?: Map<string, CacheEntry>;
+  __sumoneSnapshotInFlightMap?: Map<string, Promise<GroupSnapshot>>;
+  __sumoneDirectoryCache?: DirectoryCacheEntry;
+  __sumoneDirectoryInFlight?: {
+    key: string;
+    promise: Promise<GroupDirectoryResponse>;
+  };
 };
+
+function snapshotCacheMap(): Map<string, CacheEntry> {
+  if (!globalStore.__sumoneSnapshotCacheMap) {
+    globalStore.__sumoneSnapshotCacheMap = new Map();
+  }
+  return globalStore.__sumoneSnapshotCacheMap;
+}
+
+function snapshotInFlightMap(): Map<string, Promise<GroupSnapshot>> {
+  if (!globalStore.__sumoneSnapshotInFlightMap) {
+    globalStore.__sumoneSnapshotInFlightMap = new Map();
+  }
+  return globalStore.__sumoneSnapshotInFlightMap;
+}
 
 function decodeName(bytes: number[] | Uint8Array | null | undefined): string {
   if (!bytes || bytes.length === 0) return "";
@@ -401,11 +425,10 @@ async function withStaleFallback(
     const retryable =
       !(error instanceof GroupReadError) ||
       (error.status >= 500 && error.code !== "GROUP_NOT_CONFIGURED");
-    const fallback = globalStore.__sumoneSnapshotCache;
+    const fallback = snapshotCacheMap().get(key);
     if (
       retryable &&
       fallback &&
-      fallback.key === key &&
       Date.now() - fallback.at <= STALE_TTL_MS
     ) {
       const reason = redactRpcSecrets(
@@ -433,43 +456,183 @@ async function withStaleFallback(
 
 /**
  * Cached, single-flight group snapshot. Polls are cheap; `fresh=1` bypasses the
- * 4s cache. When a transient read fails, the last good snapshot is served for up
- * to two minutes with `stale: true` so the dashboard can degrade honestly.
+ * 4s cache. Supports an optional `groupPda` override so users can inspect and
+ * trade any PREDICT GroupMarket on the configured cluster.
  */
 export async function readGroupSnapshot(
   config: ServerConfig,
-  opts: { fresh?: boolean } = {},
+  opts: { fresh?: boolean; groupPda?: string | null } = {},
 ): Promise<GroupSnapshot> {
-  const key = `${config.groupPda}|${config.rpcUrl}|${config.programId}|${config.collateralMint}`;
-  const now = Date.now();
-  const cache = globalStore.__sumoneSnapshotCache;
+  const override = opts.groupPda?.trim() || null;
+  if (override) {
+    try {
+      new PublicKey(override);
+    } catch {
+      throw new GroupReadError(
+        "INVALID_GROUP_PDA",
+        "The requested group address is not a valid Solana public key.",
+        400,
+      );
+    }
+  }
 
-  if (!opts.fresh && cache && cache.key === key && now - cache.at < CACHE_TTL_MS) {
+  const effectiveConfig: ServerConfig = override
+    ? { ...config, groupPda: override }
+    : config;
+  const key = `${effectiveConfig.groupPda}|${effectiveConfig.rpcUrl}|${effectiveConfig.programId}|${effectiveConfig.collateralMint}`;
+  const now = Date.now();
+  const cacheMap = snapshotCacheMap();
+  const inFlightMap = snapshotInFlightMap();
+  const cache = cacheMap.get(key);
+
+  if (!opts.fresh && cache && now - cache.at < CACHE_TTL_MS) {
     return { ...cache.snapshot, cacheHit: true };
   }
 
-  const inFlight = globalStore.__sumoneSnapshotInFlight;
-  if (inFlight && inFlight.key === key) {
-    const snapshot = await withStaleFallback(key, inFlight.promise);
+  const inFlight = inFlightMap.get(key);
+  if (inFlight) {
+    const snapshot = await withStaleFallback(key, inFlight);
     return { ...snapshot, cacheHit: true };
   }
 
-  const promise = readSnapshotFresh(config);
-  globalStore.__sumoneSnapshotInFlight = { key, promise };
+  const promise = readSnapshotFresh(effectiveConfig);
+  inFlightMap.set(key, promise);
 
   try {
     const snapshot = await withStaleFallback(key, promise);
     if (!snapshot.stale) {
-      globalStore.__sumoneSnapshotCache = {
+      if (cacheMap.size >= MAX_CACHED_GROUPS && !cacheMap.has(key)) {
+        const oldestKey = cacheMap.keys().next().value;
+        if (oldestKey) cacheMap.delete(oldestKey);
+      }
+      cacheMap.set(key, {
         key,
         at: Date.now(),
         snapshot,
-      };
+      });
     }
     return snapshot;
   } finally {
-    if (globalStore.__sumoneSnapshotInFlight?.promise === promise) {
-      globalStore.__sumoneSnapshotInFlight = undefined;
+    if (inFlightMap.get(key) === promise) {
+      inFlightMap.delete(key);
+    }
+  }
+}
+
+async function readDirectoryFresh(
+  config: ServerConfig,
+): Promise<GroupDirectoryResponse> {
+  const started = Date.now();
+  const { client } = getPmAmmStack(config);
+  const now = Math.floor(started / 1000);
+
+  let rawGroups;
+  try {
+    rawGroups = await retryRpc(() => client.fetchAllGroups());
+  } catch (error) {
+    throw new GroupReadError(
+      "RPC_DIRECTORY_FAILED",
+      "The RPC could not list PREDICT group markets.",
+      502,
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+
+  const groups: GroupSummary[] = [];
+  for (const entry of rawGroups) {
+    const account = entry.account;
+    if (!account || account.legCount < 2 || account.legCount > 32) continue;
+
+    const groupPda = entry.publicKey.toBase58();
+    const startTs = bnToNumber(account.startTs);
+    const endTs = bnToNumber(account.endTs);
+    const secondsLeft = Math.max(0, endTs - now);
+    const resolved = Boolean(account.resolved);
+    const status: GroupSummary["status"] = resolved
+      ? "resolved"
+      : secondsLeft <= 0
+        ? "expired"
+        : "active";
+    const winningLeg =
+      resolved && account.winningLeg < account.legCount
+        ? account.winningLeg
+        : null;
+
+    groups.push({
+      groupPda,
+      groupId: account.groupId.toString(),
+      name: decodeName(account.name) || `Group #${account.groupId.toString()}`,
+      authority: account.authority.toBase58(),
+      legCount: account.legCount,
+      startTs,
+      endTs,
+      secondsLeft,
+      resolved,
+      winningLeg,
+      totalSeededBps: account.totalSeededBps,
+      status,
+      isDefault: config.groupPda === groupPda,
+    });
+  }
+
+  const statusOrder: Record<GroupSummary["status"], number> = {
+    active: 0,
+    expired: 1,
+    resolved: 2,
+  };
+  groups.sort((a, b) => {
+    if (statusOrder[a.status] !== statusOrder[b.status]) {
+      return statusOrder[a.status] - statusOrder[b.status];
+    }
+    if (a.isDefault !== b.isDefault) return a.isDefault ? -1 : 1;
+    return b.endTs - a.endTs;
+  });
+
+  return {
+    groups,
+    defaultGroupPda: config.groupPda,
+    fetchedAt: Date.now(),
+    readMs: Date.now() - started,
+    cacheHit: false,
+  };
+}
+
+/**
+ * Lists all GroupMarket accounts on the configured PREDICT program so users
+ * can switch between any active categorical group on Solana devnet.
+ */
+export async function readGroupDirectory(
+  config: ServerConfig,
+  opts: { fresh?: boolean } = {},
+): Promise<GroupDirectoryResponse> {
+  const key = `${config.rpcUrl}|${config.programId}|${config.groupPda ?? ""}`;
+  const now = Date.now();
+  const cached = globalStore.__sumoneDirectoryCache;
+
+  if (!opts.fresh && cached && cached.key === key && now - cached.at < DIRECTORY_CACHE_TTL_MS) {
+    return { ...cached.directory, cacheHit: true };
+  }
+
+  const inFlight = globalStore.__sumoneDirectoryInFlight;
+  if (inFlight && inFlight.key === key) {
+    const directory = await inFlight.promise;
+    return { ...directory, cacheHit: true };
+  }
+
+  const promise = readDirectoryFresh(config);
+  globalStore.__sumoneDirectoryInFlight = { key, promise };
+
+  try {
+    const directory = await promise;
+    globalStore.__sumoneDirectoryCache = {
+      key,
+      at: Date.now(),
+      directory,
+    };
+    return directory;
+  } finally {
+    if (globalStore.__sumoneDirectoryInFlight?.promise === promise) {
+      globalStore.__sumoneDirectoryInFlight = undefined;
     }
   }
 }

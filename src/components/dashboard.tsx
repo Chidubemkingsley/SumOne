@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowRight,
@@ -19,11 +19,13 @@ import {
   TriangleAlert,
 } from "lucide-react";
 import type { PublicRuntimeConfig } from "@/lib/config";
+import { useGroupDirectory } from "@/lib/client/use-group-directory";
 import { useGroupFeed } from "@/lib/client/use-group-feed";
 import { useActivity } from "@/lib/client/use-activity";
 import { useExecutionWallet } from "@/lib/wallet/use-execution-wallet";
 import type {
   ActivityEvent,
+  GroupDirectoryResponse,
   GroupSnapshot,
   HealthResponse,
   TradeIntent,
@@ -40,6 +42,10 @@ import {
 } from "@/lib/format";
 import { BrandLockup, BrandMark } from "./brand";
 import { ConnectWalletButton } from "./connect-wallet";
+import {
+  GroupSwitcherButton,
+  GroupSwitcherModal,
+} from "./group-switcher";
 import { Sidebar } from "./sidebar";
 import { WalletCard } from "./wallet-card";
 import { CoherencePanel } from "./coherence-panel";
@@ -92,16 +98,31 @@ function MobileHeader({
   cluster,
   onRefresh,
   refreshing,
+  directory,
+  activeName,
+  activeGroupPda,
+  onOpenSwitcher,
 }: {
   cluster: string;
   onRefresh: () => void;
   refreshing: boolean;
+  directory: GroupDirectoryResponse | null;
+  activeName: string | null;
+  activeGroupPda: string | null;
+  onOpenSwitcher: () => void;
 }) {
   return (
     <div className="flex items-center justify-between gap-3 lg:hidden">
       <BrandLockup compact />
       <div className="flex items-center gap-2">
         <Pill tone="cyan">{cluster}</Pill>
+        <GroupSwitcherButton
+          compact
+          activeName={activeName}
+          activeGroupPda={activeGroupPda}
+          directory={directory}
+          onOpen={onOpenSwitcher}
+        />
         <ConnectWalletButton compact />
         <button
           type="button"
@@ -121,11 +142,15 @@ function Hero({
   health,
   onRefresh,
   refreshing,
+  directory,
+  onOpenSwitcher,
 }: {
   snapshot: GroupSnapshot;
   health: HealthResponse | null;
   onRefresh: () => void;
   refreshing: boolean;
+  directory: GroupDirectoryResponse | null;
+  onOpenSwitcher: () => void;
 }) {
   const address = snapshot.groupPda;
   const remaining = snapshot.secondsLeft;
@@ -180,6 +205,13 @@ function Hero({
             {clockTime(snapshot.fetchedAt)} · {snapshot.readMs}ms
           </p>
         </div>
+        <GroupSwitcherButton
+          compact
+          activeName={snapshot.name}
+          activeGroupPda={snapshot.groupPda}
+          directory={directory}
+          onOpen={onOpenSwitcher}
+        />
         <button
           type="button"
           onClick={onRefresh}
@@ -294,10 +326,14 @@ function SetupState({
   error,
   loading,
   onRetry,
+  directory,
+  onOpenSwitcher,
 }: {
   error: string | null;
   loading: boolean;
   onRetry: () => void;
+  directory: GroupDirectoryResponse | null;
+  onOpenSwitcher: () => void;
 }) {
   return (
     <div className="panel mt-5 p-6 md:p-8">
@@ -362,6 +398,13 @@ function SetupState({
             <RefreshCw size={13} />
             Retry read
           </button>
+          <GroupSwitcherButton
+            compact
+            activeName={null}
+            activeGroupPda={null}
+            directory={directory}
+            onOpen={onOpenSwitcher}
+          />
           <a
             href="https://pm-amm-devnet.vercel.app"
             target="_blank"
@@ -525,12 +568,36 @@ function AddressCard({ snapshot }: { snapshot: GroupSnapshot }) {
   );
 }
 
+const SELECTED_GROUP_KEY = "sumone-selected-group";
+
 export function Dashboard({
   publicConfig,
 }: {
   publicConfig: PublicRuntimeConfig;
 }) {
-  const feed = useGroupFeed();
+  const [selectedGroupPda, setSelectedGroupPda] = useState<string | null>(null);
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+
+  useEffect(() => {
+    try {
+      const urlGroup = new URLSearchParams(window.location.search)
+        .get("group")
+        ?.trim();
+      const savedGroup = window.localStorage.getItem(SELECTED_GROUP_KEY)?.trim();
+      const initial = urlGroup || savedGroup || null;
+      if (initial) setSelectedGroupPda(initial);
+    } catch {
+      // Non-fatal if storage/search params are unavailable.
+    }
+  }, []);
+
+  const feed = useGroupFeed(selectedGroupPda);
+  const {
+    directory,
+    loading: directoryLoading,
+    error: directoryError,
+    refresh: refreshDirectory,
+  } = useGroupDirectory();
   const wallet = useExecutionWallet({ rpc: publicConfig.rpcUrl });
   const { events, log, clear } = useActivity();
   const { health, failed: healthFailed } = useHealthFeed();
@@ -541,6 +608,24 @@ export function Dashboard({
     status: GroupSnapshot["status"];
     aggregate: number | null;
   } | null>(null);
+
+  const selectGroup = useCallback((nextPda: string | null) => {
+    setSelectedGroupPda(nextPda);
+    setIntent(null);
+    try {
+      const url = new URL(window.location.href);
+      if (nextPda) {
+        url.searchParams.set("group", nextPda);
+        window.localStorage.setItem(SELECTED_GROUP_KEY, nextPda);
+      } else {
+        url.searchParams.delete("group");
+        window.localStorage.removeItem(SELECTED_GROUP_KEY);
+      }
+      window.history.replaceState({}, "", url.toString());
+    } catch {
+      // Non-fatal.
+    }
+  }, []);
 
   useEffect(() => {
     const interval = window.setInterval(() => setNow(Date.now()), 1_000);
@@ -649,6 +734,9 @@ export function Dashboard({
         health={health}
         wallet={wallet}
         publicConfig={publicConfig}
+        directory={directory}
+        selectedGroupPda={selectedGroupPda}
+        onOpenSwitcher={() => setSwitcherOpen(true)}
       />
 
       <main className="min-w-0 flex-1">
@@ -657,6 +745,10 @@ export function Dashboard({
             cluster={publicConfig.cluster}
             onRefresh={() => void feed.refresh({ fresh: true })}
             refreshing={feed.refreshing}
+            directory={directory}
+            activeName={snapshot?.name ?? null}
+            activeGroupPda={snapshot?.groupPda ?? selectedGroupPda}
+            onOpenSwitcher={() => setSwitcherOpen(true)}
           />
 
           {!snapshot && (
@@ -677,6 +769,8 @@ export function Dashboard({
                     error={feed.error}
                     loading={false}
                     onRetry={() => void feed.refresh({ fresh: true })}
+                    directory={directory}
+                    onOpenSwitcher={() => setSwitcherOpen(true)}
                   />
                   <div className="mt-4 lg:hidden">
                     <WalletCard wallet={wallet} cluster={publicConfig.cluster} />
@@ -693,6 +787,8 @@ export function Dashboard({
                 health={health}
                 onRefresh={() => void feed.refresh({ fresh: true })}
                 refreshing={feed.refreshing}
+                directory={directory}
+                onOpenSwitcher={() => setSwitcherOpen(true)}
               />
 
               <StaleBanner
@@ -866,6 +962,17 @@ export function Dashboard({
           )}
         </div>
       </main>
+
+      <GroupSwitcherModal
+        open={switcherOpen}
+        onClose={() => setSwitcherOpen(false)}
+        directory={directory}
+        loading={directoryLoading}
+        error={directoryError}
+        activeGroupPda={snapshot?.groupPda ?? selectedGroupPda}
+        onSelect={selectGroup}
+        onRefresh={() => void refreshDirectory({ fresh: true })}
+      />
     </div>
   );
 }
