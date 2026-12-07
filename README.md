@@ -94,16 +94,20 @@ SumOne cleanly separates **server-side OrbitFlare monitoring** from **browser-si
 
 ## OrbitFlare infrastructure & usage
 
-SumOne relies on **OrbitFlare** as its dedicated Solana Devnet RPC and WebSocket provider for all server-side market monitoring, keeper reads, and chain health checks.
+SumOne relies on **[OrbitFlare](https://orbitflare.com)** ([Docs](https://docs.orbitflare.com)) as its dedicated Solana Devnet RPC and WebSocket provider for all server-side market monitoring, multi-group discovery, keeper reads, and chain health telemetry.
 
-### Why OrbitFlare is used on the server
+### Why OrbitFlare is essential for SumOne
 
-Monitoring multi-outcome prediction market groups requires frequent, reliable reads of both the parent `GroupMarket` PDA and every attached `Market` PDA (batch-fetched together to avoid partial-state skew), alongside periodic health checks (`getBlockHeight`, `getSlot`, `getLatestBlockhash`). Public Solana devnet endpoints aggressively rate-limit (`429 Too Many Requests`) under dashboard polling and multi-account fetches.
+Monitoring probability integrity across multi-outcome prediction markets is far more RPC-intensive than reading a single token balance:
+- **Multi-group discovery**: SumOne scans every `GroupMarket` account on the PREDICT program (`fetchAllGroups()`) and batch-verifies every attached leg `Market` account (`getMultipleAccountsInfo` in chunks of 100) so the **Markets** switcher surfaces only complete, tradeable categorical groups.
+- **Zero-skew multi-leg batch reads**: Whenever SumOne evaluates $\sum P(\text{YES}_i) = 1$, it must fetch the group header and every leg reserve in one consistent snapshot before rescaling $L_{\text{eff}} = L_0 \cdot \sqrt{T - t}$. If public devnet rate-limits (`429 Too Many Requests`) or drops legs, coherence detection must suppress the aggregate rather than guess.
+- **Continuous keeper & health telemetry**: Background polling, manual `?fresh=1` re-scans after swaps, and `GET /api/health` (`getBlockHeight`, `getSlot`, `getLatestBlockhash`) require reliable, low-latency devnet RPC capacity.
 
-OrbitFlare solves this by giving SumOne's backend:
-- **Dedicated JSON-RPC throughput** (`ORBITFLARE_RPC_URL`) for deterministic `fetchGroup()` and batched `fetchMultiple()` market reads.
+OrbitFlare solves these bottlenecks by giving SumOne's backend:
+- **Dedicated Devnet JSON-RPC throughput** (`ORBITFLARE_RPC_URL`) for deterministic `fetchAllGroups()`, `fetchGroup()`, and batched `getMultipleAccountsInfo()` market reads.
 - **Dedicated WebSocket transport** (`ORBITFLARE_WS_URL`) passed into `@solana/web3.js`'s `Connection` (`wsEndpoint`) for confirmed commitment subscriptions.
-- **Strict key isolation** so paid/licensed RPC credentials never enter the browser JavaScript bundle, `NEXT_PUBLIC_*` environment variables, or client network logs.
+- **Server-side credential isolation**: Your OrbitFlare license key stays strictly in server environment variables (`ORBITFLARE_RPC_URL`, `ORBITFLARE_WS_URL`, `ORBITFLARE_LICENSE_KEY`), never exposed in browser JavaScript, `NEXT_PUBLIC_*` variables, or client logs.
+- **SDK compatibility note**: Because `@pm-amm/sdk`'s `PmAmmClient` requires a standard `@solana/web3.js` `Connection`, SumOne routes all server-side `@pm-amm/sdk` reads and health checks over OrbitFlare's authenticated HTTPS + WSS endpoints through `@solana/web3.js`. If real-time Yellowstone gRPC streaming is added later for an autonomous keeper, the official [`@orbitflare/sdk`](https://github.com/orbitflare/orbitflare-sdk-ts) can be layered alongside `Connection`.
 
 ### How OrbitFlare is wired in the codebase
 
@@ -129,7 +133,7 @@ OrbitFlare solves this by giving SumOne's backend:
    - The client instance is cached on `globalThis.__sumonePmClient` keyed by `rpcUrl | wsUrl | programId | collateralMint` so Next.js hot reloads and concurrent requests reuse connections without leaking sockets.
 
 3. **Multi-market directory, per-group caching, and stale-data honesty ([`src/lib/pmamm/snapshot.ts`](src/lib/pmamm/snapshot.ts))**:
-   - `readGroupDirectory()` calls `client.fetchAllGroups()` through OrbitFlare to discover every 2–32 leg `GroupMarket` on the configured PREDICT program, sorts active groups first, and caches the directory for **15 seconds** (`DIRECTORY_CACHE_TTL_MS = 15_000`) with single-flight coalescing.
+   - `readGroupDirectory()` calls `client.fetchAllGroups()` through OrbitFlare to discover every 2–32 leg `GroupMarket` on the configured PREDICT program, batch-verifies attached leg `Market` accounts via `fetchMarkets()` so uninitialized/incomplete groups are filtered out of **Active**, sorts active groups first, and caches the directory for **15 seconds** (`DIRECTORY_CACHE_TTL_MS = 15_000`) with single-flight coalescing.
    - `readGroupSnapshot()` accepts an optional `groupPda` override, deduplicates concurrent polls per group via `__sumoneSnapshotInFlightMap`, and caches fresh reads per group (up to 32 groups) for **4 seconds** (`CACHE_TTL_MS = 4_000`; bypassed with `?fresh=1` after trade execution or manual refresh).
    - `retryRpc()` retries transient OrbitFlare/RPC failures up to **3 times** with linear backoff (`250ms`, `500ms`).
    - If a fresh read fails after retries, `withStaleFallback()` serves the last confirmed snapshot for up to **120 seconds** (`STALE_TTL_MS = 120_000`) tagged with `stale: true`, `staleSince`, `staleReason`, HTTP `Warning: 110`, and `X-SumOne-Stale: 1`. After 120 seconds, it returns an error rather than masquerading old reserves as live.
