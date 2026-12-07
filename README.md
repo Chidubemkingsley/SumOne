@@ -17,6 +17,7 @@ When outcomes in a mutually exclusive, exhaustive group drift above or below `10
 ## Table of contents
 
 - [What SumOne does](#what-sumone-does)
+- [Why PREDICT pm-AMM & SDK integration](#why-predict-pm-amm--sdk-integration)
 - [Architecture](#architecture)
 - [OrbitFlare infrastructure & usage](#orbitflare-infrastructure--usage)
 - [Wallet modes & signing architecture](#wallet-modes--signing-architecture)
@@ -45,6 +46,29 @@ When outcomes in a mutually exclusive, exhaustive group drift above or below `10
 | **Execution** | Requires explicit human approval, rebuilds the quote from a fresh batch read immediately before submission, submits `send.swap(market, direction, amountRaw, minOutputRaw)`, confirms the signature, refreshes balances, and re-reads the group. |
 | **Stress lab** | Optional devnet control to stage a real trade *away* from `100%` (requiring explicit risk acknowledgment) so drift detection and rebalancing can be demonstrated on live state. |
 | **Activity ledger** | Session-only log (`sessionStorage`) of real scans, observed drift, quotes, signatures, confirmations, and errors. Never invents placeholder hashes. |
+
+---
+
+## Why PREDICT pm-AMM & SDK integration
+
+SumOne is built natively on the **[PREDICT pm-AMM](https://predict-pm-amm.dev)** (`@pm-amm/sdk` `0.2.0` and `@pm-amm/sdk/math`) rather than wrapping a generic DEX or off-chain feed.
+
+### Why pm-AMM fits categorical probability coherence better than alternatives
+
+| Market mechanism | Limitation for multi-outcome coherence | Why PREDICT pm-AMM works |
+| --- | --- | --- |
+| **Order books** | Liquidity fragments across separate YES/NO order books for each of 4–32 legs, leaving wide spreads or empty depth when a leg drifts. | Continuous analytical liquidity on every leg allows SumOne to quote and execute bounded corrective swaps at any time. |
+| **Constant-product AMM ($x \cdot y = k$)** | Ignores time-to-expiry, causing severe mispricing and toxic LVR as outcome tokens approach binary settlement. | Uses a Gaussian-score curve $P = \Phi((y - x)/L_{\text{eff}})$ with dynamic liquidity decay $L_{\text{eff}} = L_0 \cdot \sqrt{T - t}$, keeping probabilities naturally bounded in $[0, 1]$. |
+| **LMSR** | Requires unbounded subsidized collateral and manual $b$-parameter tuning rather than self-sustaining fee capture. | Charges an explicit 2% (`200 bps`) protocol fee on the USDC leg (`FEE_BPS = 200`) and bounds sell-side $z$ to $\pm 5.9$ while maintaining analytical reserve invariants. |
+| **Parimutuel pools** | Locks pooled odds until final resolution, making intra-period probability rebalancing impossible. | Each leg in a `GroupMarket` is an independent live pm-AMM pool, so external flow creates real $\sum P(\text{YES}_i) \neq 1$ drift that SumOne can detect, quote, and correct before resolution. |
+
+### Depth of `@pm-amm/sdk` integration in SumOne
+
+1. **Full group & market discovery ([`src/lib/pmamm/snapshot.ts`](src/lib/pmamm/snapshot.ts))**: Uses `client.fetchAllGroups()`, `client.fetchGroup(pda)`, and `PmAmmClient.readOnly(...)` to monitor any 2–32 leg `GroupMarket` on devnet.
+2. **Time-decay reserve rescaling ([`src/lib/pmamm/pm-amm-helpers.ts`](src/lib/pmamm/pm-amm-helpers.ts))**: Because on-chain reserves are stored as of `lastAccrualTs`, `marketState()` rescales `reserveYes`, `reserveNo`, and `lZero` to `now` using $L_{\text{eff}} = L_0 \cdot \sqrt{T - t}$ and `capitalPhi` / `phi` / `i80f48ToNumber` from `@pm-amm/sdk/math`—preventing stale-reserve over-quoting (`SlippageExceeded 6007`).
+3. **Fee-aware curve quoting & keeper optimization ([`src/lib/pmamm/keeper.ts`](src/lib/pmamm/keeper.ts), [`src/lib/pmamm/live-quote.ts`](src/lib/pmamm/live-quote.ts))**: Strips the 2% USDC fee before curve evaluation, simulates exact post-trade probabilities via `estimateSwapOutput()`, solves exact swap output via `quoteSwap()`, and enforces `minOutput` slippage protection.
+4. **Non-custodial & instant devnet execution ([`src/hooks/use-pmamm-client.ts`](src/hooks/use-pmamm-client.ts), [`src/components/trade-preview.tsx`](src/components/trade-preview.tsx))**: Builds `PmAmmClient.fromProvider(provider, PROGRAM_ID, USDC_MINT)` for Phantom/Solflare via `AnchorProvider` (or the burner client) and submits real `client.send.swap(...)` instructions after a mandatory pre-sign batch re-read.
+5. **On-chain group creation & testing ([`scripts/create-demo-group.cjs`](scripts/create-demo-group.cjs), [`scripts/distort-group.cjs`](scripts/distort-group.cjs))**: Uses `client.flows.createGroup(...)` and `client.send.swap(...)` to deploy and test real multi-outcome groups on Solana devnet.
 
 ---
 
