@@ -195,6 +195,15 @@ async function readSnapshotFresh(
     validSlots.push({ index: i, pda });
   }
 
+  if (validSlots.length === 0) {
+    throw new GroupReadError(
+      "NO_LEG_MARKETS",
+      "This group has no attached leg markets.",
+      422,
+      "The GroupMarket exists on devnet, but none of its leg slots point to initialized markets. Open Markets to select a complete active group.",
+    );
+  }
+
   let accounts: (MarketAccount | null)[] = [];
   try {
     accounts = await retryRpc(() =>
@@ -222,8 +231,8 @@ async function readSnapshotFresh(
     throw new GroupReadError(
       "NO_LEG_MARKETS",
       "No leg market accounts could be decoded.",
-      502,
-      "The group exists, but none of its leg PDAs returned a Market account. The RPC may be lagging or the group may be malformed.",
+      422,
+      "The group exists on devnet, but its leg market accounts are missing or use an incompatible legacy layout. Open Markets to pick another active group.",
     );
   }
 
@@ -538,7 +547,23 @@ async function readDirectoryFresh(
     );
   }
 
-  const groups: GroupSummary[] = [];
+  const candidates: {
+    groupPda: string;
+    groupId: string;
+    name: string;
+    authority: string;
+    legCount: number;
+    legPdas: PublicKey[];
+    startTs: number;
+    endTs: number;
+    secondsLeft: number;
+    resolved: boolean;
+    winningLeg: number | null;
+    totalSeededBps: number;
+  }[] = [];
+
+  const uniqueLegPdas = new Map<string, PublicKey>();
+
   for (const entry of rawGroups) {
     const account = entry.account;
     if (!account || account.legCount < 2 || account.legCount > 32) continue;
@@ -548,37 +573,104 @@ async function readDirectoryFresh(
     const endTs = bnToNumber(account.endTs);
     const secondsLeft = Math.max(0, endTs - now);
     const resolved = Boolean(account.resolved);
-    const status: GroupSummary["status"] = resolved
-      ? "resolved"
-      : secondsLeft <= 0
-        ? "expired"
-        : "active";
     const winningLeg =
       resolved && account.winningLeg < account.legCount
         ? account.winningLeg
         : null;
+    const legPdas = account.legs
+      .slice(0, account.legCount)
+      .filter((pda): pda is PublicKey => Boolean(pda) && !pda.equals(PublicKey.default));
 
-    groups.push({
+    if (!resolved && secondsLeft > 0 && legPdas.length === account.legCount) {
+      for (const pda of legPdas) {
+        uniqueLegPdas.set(pda.toBase58(), pda);
+      }
+    }
+
+    candidates.push({
       groupPda,
       groupId: account.groupId.toString(),
       name: decodeName(account.name) || `Group #${account.groupId.toString()}`,
       authority: account.authority.toBase58(),
       legCount: account.legCount,
+      legPdas,
       startTs,
       endTs,
       secondsLeft,
       resolved,
       winningLeg,
       totalSeededBps: account.totalSeededBps,
-      status,
-      isDefault: config.groupPda === groupPda,
     });
   }
 
+  const decodedLegs = new Map<string, MarketAccount | null>();
+  if (uniqueLegPdas.size > 0) {
+    const pdaList = Array.from(uniqueLegPdas.values());
+    try {
+      const markets = await retryRpc(() => fetchMarkets(client, pdaList));
+      pdaList.forEach((pda, idx) => {
+        decodedLegs.set(pda.toBase58(), markets[idx] ?? null);
+      });
+    } catch {
+      // If leg verification fails transiently, fall back to attachedLegCount checks.
+    }
+  }
+
+  const groups: GroupSummary[] = candidates.map((item) => {
+    const attachedLegCount = item.legPdas.length;
+    const verifiedChecked =
+      !item.resolved &&
+      item.secondsLeft > 0 &&
+      attachedLegCount === item.legCount &&
+      decodedLegs.size > 0;
+
+    let readableLegCount: number | null = null;
+    if (verifiedChecked) {
+      readableLegCount = item.legPdas.reduce((count, pda) => {
+        const market = decodedLegs.get(pda.toBase58());
+        if (!market || market.resolved) return count;
+        return count + 1;
+      }, 0);
+    }
+
+    let status: GroupSummary["status"];
+    if (item.resolved) {
+      status = "resolved";
+    } else if (item.secondsLeft <= 0) {
+      status = "expired";
+    } else if (
+      attachedLegCount < item.legCount ||
+      (readableLegCount !== null && readableLegCount < item.legCount)
+    ) {
+      status = "incomplete";
+    } else {
+      status = "active";
+    }
+
+    return {
+      groupPda: item.groupPda,
+      groupId: item.groupId,
+      name: item.name,
+      authority: item.authority,
+      legCount: item.legCount,
+      attachedLegCount,
+      readableLegCount,
+      startTs: item.startTs,
+      endTs: item.endTs,
+      secondsLeft: item.secondsLeft,
+      resolved: item.resolved,
+      winningLeg: item.winningLeg,
+      totalSeededBps: item.totalSeededBps,
+      status,
+      isDefault: config.groupPda === item.groupPda,
+    };
+  });
+
   const statusOrder: Record<GroupSummary["status"], number> = {
     active: 0,
-    expired: 1,
-    resolved: 2,
+    incomplete: 1,
+    expired: 2,
+    resolved: 3,
   };
   groups.sort((a, b) => {
     if (statusOrder[a.status] !== statusOrder[b.status]) {

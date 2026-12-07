@@ -139,16 +139,47 @@ export function minOutput(q: SwapQuote, slippageBps = 100): number {
 }
 
 /**
- * Read many markets in ONE RPC call (the public devnet RPC rate-limits hard).
- * Returns null for addresses that aren't markets.
+ * Read many markets in ONE RPC call (or chunks of 100 for larger directories).
+ * Returns null for addresses that don't exist or fail to decode, so one legacy
+ * or malformed account never breaks an entire batch.
  */
 export async function fetchMarkets(
   client: PmAmmClient,
   pdas: PublicKey[],
 ): Promise<(MarketAccount | null)[]> {
-  // The typed AccountFetcher doesn't expose fetchMultiple; the Anchor one does.
+  if (pdas.length === 0) return [];
+
   const ns = client.program.account as unknown as {
-    market: { fetchMultiple(a: PublicKey[]): Promise<(MarketAccount | null)[]> };
+    market: {
+      fetchMultiple(a: PublicKey[]): Promise<(MarketAccount | null)[]>;
+      _idlAccount?: { name?: string };
+    };
   };
-  return ns.market.fetchMultiple(pdas);
+  const connection = client.program.provider?.connection;
+  const coder = client.program.coder?.accounts as
+    | { decode<T>(name: string, data: Buffer): T }
+    | undefined;
+  const accountName = ns.market?._idlAccount?.name ?? "Market";
+
+  if (!connection || !coder) {
+    return ns.market.fetchMultiple(pdas);
+  }
+
+  const out: (MarketAccount | null)[] = [];
+  for (let i = 0; i < pdas.length; i += 100) {
+    const chunk = pdas.slice(i, i + 100);
+    const infos = await connection.getMultipleAccountsInfo(chunk, "confirmed");
+    for (const info of infos) {
+      if (!info || info.data.length === 0) {
+        out.push(null);
+        continue;
+      }
+      try {
+        out.push(coder.decode<MarketAccount>(accountName, info.data));
+      } catch {
+        out.push(null);
+      }
+    }
+  }
+  return out;
 }

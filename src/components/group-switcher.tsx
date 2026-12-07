@@ -19,7 +19,7 @@ import { Pill } from "./ui";
 
 function groupStatusTone(status: GroupSummary["status"]) {
   if (status === "active") return "good" as const;
-  if (status === "expired") return "warn" as const;
+  if (status === "expired" || status === "incomplete") return "warn" as const;
   return "cyan" as const;
 }
 
@@ -336,7 +336,11 @@ export function GroupSwitcherModal({
                         {group.isDefault && <Pill tone="neutral">default</Pill>}
                       </div>
                       <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-[9px] uppercase tracking-[0.08em] text-faint">
-                        <span>{group.legCount} legs</span>
+                        <span>
+                          {group.status === "incomplete"
+                            ? `${group.readableLegCount ?? group.attachedLegCount}/${group.legCount} legs`
+                            : `${group.legCount} legs`}
+                        </span>
                         <span>·</span>
                         <span>#{group.groupId}</span>
                         <span>·</span>

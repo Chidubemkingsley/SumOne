@@ -153,13 +153,15 @@ export interface GroupSummary {
   name: string;
   authority: string;
   legCount: number;
+  attachedLegCount: number;
+  readableLegCount: number | null;
   startTs: number;
   endTs: number;
   secondsLeft: number;
   resolved: boolean;
   winningLeg: number | null;
   totalSeededBps: number;
-  status: "active" | "expired" | "resolved";
+  status: "active" | "incomplete" | "expired" | "resolved";
   isDefault: boolean;
 }
 
