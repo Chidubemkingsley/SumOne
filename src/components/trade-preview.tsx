@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PublicKey } from "@solana/web3.js";
 import type { Connection } from "@solana/web3.js";
 import { mapAnchorError } from "@pm-amm/sdk";
@@ -44,6 +44,22 @@ import { EmptyState, Pill, SectionHeading } from "./ui";
 
 const MAX_TRADE_USDC = 10;
 const PRESETS = [0.5, 1, 2, 5];
+const QUOTE_TIMEOUT_MS = 12_000;
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    promise,
+    new Promise<T>((_, reject) => {
+      timer = setTimeout(
+        () => reject(new Error(`${label} timed out after ${ms}ms`)),
+        ms,
+      );
+    }),
+  ]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
 
 async function waitForSignature(
   connection: Connection,
@@ -115,6 +131,7 @@ export function TradePreview({
   const [slippageBps, setSlippageBps] = useState(100);
   const [quote, setQuote] = useState<LiveQuote | null>(null);
   const [quoteBusy, setQuoteBusy] = useState(false);
+  const quoteSeqRef = useRef(0);
   const [executing, setExecuting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [stressAck, setStressAck] = useState(false);
@@ -161,15 +178,18 @@ export function TradePreview({
   );
   const requiresAck = Boolean(quote && (!quote.improves || intent?.source === "stress"));
   const walletReady = wallet.status === "ready" && Boolean(wallet.client);
-  const canQuote = Boolean(wallet.client);
+  const quoteClient = wallet.client ?? wallet.readClient;
+  const canQuote = Boolean(quoteClient);
 
   const fetchQuoteFor = useCallback(
     async (
       nextIntent: TradeIntent,
       nextAmount: number,
       nextSlippageBps: number,
+      clientOverride?: typeof quoteClient,
     ): Promise<LiveQuote> => {
-      if (!wallet.client) {
+      const activeQuoteClient = clientOverride ?? quoteClient;
+      if (!activeQuoteClient) {
         throw new Error("The execution wallet client is not ready yet.");
       }
       if (snapshot.dataQuality !== "complete" || snapshot.activeLegCount !== snapshot.legCount) {
@@ -188,7 +208,11 @@ export function TradePreview({
       if (pdas.length < 2) {
         throw new Error("At least two active legs are required to quote a trade.");
       }
-      const accounts = await fetchMarkets(wallet.client, pdas);
+      const accounts = await withTimeout(
+        fetchMarkets(activeQuoteClient, pdas),
+        QUOTE_TIMEOUT_MS,
+        "On-chain quote read",
+      );
       const live = buildLiveQuote({
         intent: { ...nextIntent, amountUsdc: nextAmount },
         markets: active.map((outcome, index) => ({
@@ -199,12 +223,12 @@ export function TradePreview({
       });
       return live;
     },
-    [active, wallet.client, snapshot.dataQuality, snapshot.activeLegCount, snapshot.legCount],
+    [active, quoteClient, snapshot.dataQuality, snapshot.activeLegCount, snapshot.legCount],
   );
 
-  async function generateQuote() {
-    if (!intent) return;
-    if (!wallet.client) {
+  async function generateQuote(targetIntent: TradeIntent | null = intent) {
+    if (!targetIntent) return;
+    if (!quoteClient) {
       setError(
         "The browser wallet is still loading. Quotes are read-only and do not need funds.",
       );
@@ -215,6 +239,7 @@ export function TradePreview({
       return;
     }
 
+    const seq = ++quoteSeqRef.current;
     setQuoteBusy(true);
     setError(null);
     setQuote(null);
@@ -222,10 +247,12 @@ export function TradePreview({
 
     try {
       const live = await fetchQuoteFor(
-        { ...intent, amountUsdc: numericAmount },
+        { ...targetIntent, amountUsdc: numericAmount },
         numericAmount,
         slippageBps,
+        quoteClient,
       );
+      if (seq !== quoteSeqRef.current) return;
       setQuote(live);
       log({
         id: activityId("quote"),
@@ -242,9 +269,12 @@ export function TradePreview({
         tone: live.improves ? "good" : "warn",
       });
     } catch (e) {
+      if (seq !== quoteSeqRef.current) return;
       setError(shortError(e));
     } finally {
-      setQuoteBusy(false);
+      if (seq === quoteSeqRef.current) {
+        setQuoteBusy(false);
+      }
     }
   }
 
@@ -377,7 +407,7 @@ export function TradePreview({
     const matchesKeeper =
       snapshot.recommendation?.marketPda === intent.marketPda &&
       snapshot.recommendation?.direction === direction;
-    onIntent({
+    const nextIntent: TradeIntent = {
       ...intent,
       direction,
       amountUsdc: amountValid ? numericAmount : intent.amountUsdc,
@@ -386,7 +416,11 @@ export function TradePreview({
         : intent.source === "stress"
           ? "stress"
           : "manual",
-    });
+    };
+    onIntent(nextIntent);
+    if (canQuote && amountValid) {
+      void generateQuote(nextIntent);
+    }
   }
 
   function updateOutcome(marketPda: string) {
@@ -895,14 +929,36 @@ export function TradePreview({
                   ? "Submitting to Solana devnet…"
                   : quoteExpired
                     ? "Quote expired — re-quote"
-                    : quote.improves && intent.source !== "stress"
-                      ? wallet.mode === "connected"
-                        ? `Approve in ${wallet.walletName ?? "wallet"} & execute ${usdc(
-                            quote.amountUsdc,
-                          )} mUSDC`
-                        : `Approve & execute ${usdc(quote.amountUsdc)} mUSDC swap`
-                      : "Execute acknowledged stress trade"}
+                    : !walletReady
+                      ? wallet.mode === "connected" && !wallet.connected
+                        ? "Connect a wallet to execute"
+                        : "Execution wallet needs devnet funds"
+                      : quote.improves && intent.source !== "stress"
+                        ? wallet.mode === "connected"
+                          ? `Approve in ${wallet.walletName ?? "wallet"} & execute ${usdc(
+                              quote.amountUsdc,
+                            )} mUSDC`
+                          : `Approve & execute ${usdc(quote.amountUsdc)} mUSDC swap`
+                        : "Execute acknowledged stress trade"}
               </button>
+              {wallet.mode === "connected" && !wallet.connected && (
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={wallet.connect}
+                    className="btn btn-sm flex-1"
+                  >
+                    Connect Phantom / Solflare
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => wallet.setMode("burner")}
+                    className="btn btn-sm flex-1"
+                  >
+                    Use instant burner
+                  </button>
+                </div>
+              )}
             </div>
           )}
 

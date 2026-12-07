@@ -41,6 +41,7 @@ export interface ExecutionWallet {
   walletName: string | null;
   publicKey: PublicKey | null;
   client: PmAmmClient | null;
+  readClient: PmAmmClient | null;
   connection: Connection;
   balances: Balances | null;
   status: ExecutionWalletStatus;
@@ -245,6 +246,7 @@ export function useExecutionWallet({ rpc }: { rpc: string }): ExecutionWallet {
   const activePublicKey =
     mode === "connected" ? (connectedPublicKey ?? null) : burner.publicKey;
   const activeClient = mode === "connected" ? connectedClient : burner.client;
+  const readClient = activeClient ?? burner.client ?? connectedClient;
   const activeConnection =
     mode === "connected" ? adapterConnection : burner.connection;
   const activeBalances =
@@ -271,6 +273,7 @@ export function useExecutionWallet({ rpc }: { rpc: string }): ExecutionWallet {
         : "Burner wallet",
     publicKey: activePublicKey,
     client: activeClient,
+    readClient,
     connection: activeConnection,
     balances: activeBalances,
     status: activeStatus,
