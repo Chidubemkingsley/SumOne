@@ -1,6 +1,7 @@
 {
   "name": "sumone",
   "version": "0.1.0",
+  "license": "Apache-2.0",
   "private": true,
   "description": "SumOne — probability-integrity and execution layer for PREDICT pm-AMM multi-outcome markets on Solana devnet.",
   "scripts": {
