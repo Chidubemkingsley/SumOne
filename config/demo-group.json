@@ -1,0 +1,12 @@
+{
+  "network": "devnet",
+  "name": "Which asset performs best over the next 7 days?",
+  "groupPda": "2xy9yUG3k5KbXTmF5ZxXuBxSqk1UCD5Z6VqujiXZHPQR",
+  "groupId": 102889162454714,
+  "legNames": ["SOL", "ETH", "BTC", "HYPE"],
+  "programId": "GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y",
+  "collateralMint": "3WQ8hCqTNwjrh8WzE2XyoZoUrd1miPcwWfMkmFPUMEWZ",
+  "source": "existing public PREDICT devnet group",
+  "observedAt": "2026-12-07T13:42:22.095Z",
+  "note": "Live read-only demo target. Public on-chain metadata only; never put secrets in this file. The group is an independently created PREDICT market, not a SumOne market."
+}

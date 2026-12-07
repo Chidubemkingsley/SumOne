@@ -1,0 +1,587 @@
+@import "tailwindcss";
+
+@font-face {
+  font-family: "InterVariable";
+  src: url("/fonts/InterVariable.woff2") format("woff2-variations");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/fonts/JetBrainsMono-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/fonts/JetBrainsMono-Medium.woff2") format("woff2");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+@theme {
+  --color-ink: #06090b;
+  --color-panel: #0a0f13;
+  --color-panel2: #0e151a;
+  --color-panel3: #121b21;
+  --color-line: #1a252d;
+  --color-line2: #293842;
+  --color-fg: #e8eef2;
+  --color-muted: #83919b;
+  --color-faint: #52616b;
+  --color-accent: #c4ff61;
+  --color-accent2: #8fe33f;
+  --color-cyan: #70e3f5;
+  --color-amber: #f2b35d;
+  --color-rose: #ff7d7d;
+  --font-sans: "InterVariable", "Inter", ui-sans-serif, system-ui, -apple-system,
+    BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas,
+    monospace;
+}
+
+:root {
+  color-scheme: dark;
+  --accent: #c4ff61;
+  --amber: #f2b35d;
+  --rose: #ff7d7d;
+  --cyan: #70e3f5;
+  --target-line: rgba(232, 238, 242, 0.55);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  scroll-behavior: smooth;
+  background: #06090b;
+}
+
+body {
+  min-height: 100vh;
+  margin: 0;
+  background-color: #06090b;
+  background-image:
+    radial-gradient(
+      ellipse 80% 45% at 12% -8%,
+      rgba(196, 255, 97, 0.075),
+      transparent 60%
+    ),
+    radial-gradient(
+      ellipse 60% 40% at 96% 2%,
+      rgba(112, 227, 245, 0.05),
+      transparent 55%
+    ),
+    linear-gradient(to right, rgba(255, 255, 255, 0.018) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.018) 1px, transparent 1px);
+  background-size:
+    auto,
+    auto,
+    64px 64px,
+    64px 64px;
+  background-attachment: fixed;
+  color: #e8eef2;
+  font-family: var(--font-sans);
+  font-feature-settings:
+    "ss01" 1,
+    "cv01" 1;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+::selection {
+  background: rgba(196, 255, 97, 0.24);
+  color: #fff;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+button,
+input,
+select {
+  font: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+}
+
+:focus-visible {
+  outline: 1px solid rgba(196, 255, 97, 0.8);
+  outline-offset: 2px;
+}
+
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: #22313a;
+  border-radius: 999px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: #334752;
+}
+
+.panel {
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.018), rgba(255, 255, 255, 0)),
+    rgba(10, 15, 19, 0.88);
+  border: 1px solid #1a252d;
+  border-radius: 16px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.035),
+    0 18px 50px rgba(0, 0, 0, 0.22);
+  backdrop-filter: blur(8px);
+}
+
+.panel-flat {
+  background: rgba(14, 21, 26, 0.55);
+  border: 1px solid #1a252d;
+  border-radius: 12px;
+}
+
+.panel-inset {
+  background: rgba(3, 7, 9, 0.58);
+  border: 1px solid rgba(41, 56, 66, 0.72);
+  border-radius: 12px;
+}
+
+.eyebrow {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: #83919b;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.035em;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 0 14px;
+  border-radius: 9px;
+  border: 1px solid #293842;
+  background: #121b21;
+  color: #e8eef2;
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  transition:
+    background 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease,
+    transform 140ms ease,
+    opacity 140ms ease;
+}
+
+.btn:hover:not(:disabled) {
+  background: #17232b;
+  border-color: #3a4e5a;
+}
+
+.btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.btn:disabled {
+  opacity: 0.42;
+}
+
+.btn-primary {
+  background: #c4ff61;
+  border-color: #c4ff61;
+  color: #101708;
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: #d2ff86;
+  border-color: #d2ff86;
+}
+
+.btn-ghost {
+  background: transparent;
+}
+
+.btn-danger {
+  border-color: rgba(255, 125, 125, 0.35);
+  color: #ffb4b4;
+  background: rgba(255, 125, 125, 0.06);
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: rgba(255, 125, 125, 0.12);
+  border-color: rgba(255, 125, 125, 0.55);
+}
+
+.btn-sm {
+  min-height: 30px;
+  padding: 0 10px;
+  font-size: 11px;
+  border-radius: 7px;
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid #293842;
+  background: rgba(18, 27, 33, 0.75);
+  color: #a7b4bd;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.pill-good {
+  border-color: rgba(196, 255, 97, 0.28);
+  background: rgba(196, 255, 97, 0.07);
+  color: #c4ff61;
+}
+
+.pill-warn {
+  border-color: rgba(242, 179, 93, 0.3);
+  background: rgba(242, 179, 93, 0.07);
+  color: #f2b35d;
+}
+
+.pill-bad {
+  border-color: rgba(255, 125, 125, 0.32);
+  background: rgba(255, 125, 125, 0.07);
+  color: #ff9d9d;
+}
+
+.status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.035);
+}
+
+.status-live {
+  animation: breathe 2.4s ease-in-out infinite;
+}
+
+.nav-link {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 38px;
+  padding: 0 11px;
+  border-radius: 9px;
+  color: #83919b;
+  font-size: 12.5px;
+  font-weight: 500;
+  transition:
+    color 140ms ease,
+    background 140ms ease;
+}
+
+.nav-link:hover {
+  color: #e8eef2;
+  background: rgba(255, 255, 255, 0.035);
+}
+
+.nav-link-active {
+  color: #e8eef2;
+  background: rgba(196, 255, 97, 0.075);
+  box-shadow: inset 2px 0 0 #c4ff61;
+}
+
+.bar-track {
+  position: relative;
+  height: 7px;
+  border-radius: 999px;
+  background: #111a20;
+  overflow: hidden;
+}
+
+.bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 700ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.hairline {
+  height: 1px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(255, 255, 255, 0.08),
+    transparent
+  );
+}
+
+.skeleton {
+  position: relative;
+  overflow: hidden;
+  background: #10181e;
+  border-radius: 6px;
+}
+
+.skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(255, 255, 255, 0.055),
+    transparent
+  );
+  animation: shimmer 1.5s infinite;
+}
+
+.scroll-area {
+  scrollbar-width: thin;
+  scrollbar-color: #22313a transparent;
+}
+
+.rise {
+  animation: rise 620ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.fade {
+  animation: fade 420ms ease both;
+}
+
+.glow-green {
+  box-shadow:
+    0 0 0 1px rgba(196, 255, 97, 0.16),
+    0 0 44px rgba(196, 255, 97, 0.07);
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.text-balance {
+  text-wrap: balance;
+}
+
+.grid-faint {
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+
+input[type="number"]::-webkit-outer-spin-button,
+input[type="number"]::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+input[type="number"] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
+@keyframes breathe {
+  0%,
+  100% {
+    opacity: 1;
+    box-shadow: 0 0 0 3px rgba(196, 255, 97, 0.05);
+  }
+  50% {
+    opacity: 0.65;
+    box-shadow: 0 0 0 5px rgba(196, 255, 97, 0.02);
+  }
+}
+
+@keyframes shimmer {
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.spin {
+  animation: spin 1s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Wallet Standard modal: keep the institutional dark surface instead of the
+   package's default light card. Only wallet-adapter classes are touched.
+   The package nests the dialog card inside a full-screen `.wallet-adapter-modal`
+   wrapper, so the card styles belong on `.wallet-adapter-modal-wrapper`. */
+.wallet-adapter-modal {
+  background: transparent;
+  font-family: inherit;
+  z-index: 9999;
+}
+
+.wallet-adapter-modal-overlay {
+  background: rgba(3, 6, 8, 0.74);
+  backdrop-filter: blur(8px);
+}
+
+.wallet-adapter-modal-wrapper {
+  background: #080d10;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 16px;
+  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.65);
+  max-width: 420px;
+  overflow: hidden;
+  font-family: inherit;
+}
+
+.wallet-adapter-modal-title {
+  color: #e9f0f3;
+  font-family: inherit;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+  padding: 26px 26px 12px;
+  text-align: left;
+}
+
+.wallet-adapter-modal-list {
+  margin: 8px 20px 12px;
+  width: auto;
+}
+
+.wallet-adapter-modal-list .wallet-adapter-button {
+  background: #0f171b;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px;
+  color: #e9f0f3;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  height: 46px;
+  margin-bottom: 8px;
+  padding: 0 14px;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+
+.wallet-adapter-modal-list .wallet-adapter-button:hover,
+.wallet-adapter-modal-list .wallet-adapter-button:focus-visible {
+  background: #131e23;
+  border-color: rgba(196, 255, 97, 0.35);
+}
+
+.wallet-adapter-modal-button-close {
+  background: #10181c;
+  border-radius: 8px;
+  padding: 9px;
+  top: 14px;
+  right: 14px;
+}
+
+.wallet-adapter-modal-button-close svg {
+  fill: #8b989e;
+}
+
+.wallet-adapter-modal-middle {
+  color: #8b989e;
+  font-family: inherit;
+  font-size: 11.5px;
+  line-height: 1.5;
+  padding: 0 26px 26px;
+}
+
+.wallet-adapter-modal-middle-button {
+  background: #c4ff61;
+  border-radius: 9px;
+  color: #0a0f0a;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  margin-top: 24px;
+  padding: 11px;
+}
+
+.wallet-adapter-modal-list-more {
+  color: #c4ff61;
+  font-family: inherit;
+  font-size: 11px;
+  padding: 4px 20px 18px;
+}
+
+.wallet-adapter-modal-list-more svg {
+  fill: #c4ff61;
+}
+
+.wallet-adapter-modal a {
+  color: #c4ff61;
+}
