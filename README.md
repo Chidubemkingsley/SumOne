@@ -36,7 +36,8 @@ When outcomes in a mutually exclusive, exhaustive group drift above or below `10
 
 | Area | Behavior |
 | --- | --- |
-| **Read path** | Server-side `PmAmmClient` fetches the configured `GroupMarket`, then batch-reads every leg `Market` account in a single `fetchMultiple` RPC call via OrbitFlare. Reserves are rescaled to `now` using $L_{\text{eff}} = L_0 \cdot \sqrt{T - t}$. |
+| **Multi-market discovery** | Discovers all categorical PREDICT `GroupMarket` accounts (2–32 legs) on devnet via `client.fetchAllGroups()` (`GET /api/groups`), lets users filter active/expired/resolved groups or paste any custom Group PDA in the **Market group** switcher, and syncs selection via `?group=` URL params. |
+| **Read path** | Server-side `PmAmmClient` fetches the active `GroupMarket` (default or `?group=<PDA>`), then batch-reads every leg `Market` account in a single `fetchMultiple` RPC call via OrbitFlare. Reserves are rescaled to `now` using $L_{\text{eff}} = L_0 \cdot \sqrt{T - t}$. |
 | **Aggregate invariant** | Sums YES probabilities only when **every** attached leg is active and decodable. Resolved, expired, or undecodable legs suppress the aggregate instead of computing a misleading partial sum. |
 | **Coherence classification** | `coherent` within `±1.00 pp`, `warning` from `±1.00 pp` to `±2.00 pp`, `incoherent` at `±2.00 pp` or more (all configurable via `KEEPER_*` environment variables). |
 | **Keeper analysis** | Scans every active leg across a bounded USDC ladder (`0.25` to `maxTradeUsdc`), strips the 2% protocol fee before curve evaluation, simulates post-trade probability with `@pm-amm/sdk/math`, and ranks trades by proximity to `100%` and capital efficiency. |
@@ -55,8 +56,8 @@ SumOne cleanly separates **server-side OrbitFlare monitoring** from **browser-si
 ┌─────────────────────────────────────────────────────────────────────────┐
 │ Browser (Next.js Client)                                                │
 │                                                                         │
-│  Dashboard / Coherence / Keeper / TradePreview / WalletCard             │
-│   ├── Polls GET /api/group & GET /api/health (no RPC secrets in client) │
+│  Dashboard / Market Switcher / Coherence / Keeper / TradePreview        │
+│   ├── Polls GET /api/group?group=... & GET /api/groups & GET /api/health  │
 │   ├── Connected Wallet (Phantom / Solflare / Wallet Standard)           │
 │   │     └── AnchorProvider + usePmAmmClient() ──┐                       │
 │   └── Instant Burner (localStorage devnet Keypair)                      │
@@ -127,8 +128,9 @@ OrbitFlare solves this by giving SumOne's backend:
    - `getPmAmmStack(config)` instantiates a `Connection(config.rpcUrl, { commitment: "confirmed", wsEndpoint: config.wsUrl })` and wraps it with `PmAmmClient.readOnly(connection, programId, collateralMint)`.
    - The client instance is cached on `globalThis.__sumonePmClient` keyed by `rpcUrl | wsUrl | programId | collateralMint` so Next.js hot reloads and concurrent requests reuse connections without leaking sockets.
 
-3. **Snapshot resilience, retries, and stale-data honesty ([`src/lib/pmamm/snapshot.ts`](src/lib/pmamm/snapshot.ts))**:
-   - `readGroupSnapshot()` deduplicates concurrent polls via single-flight in-flight promises (`__sumoneSnapshotInFlight`) and caches fresh reads for **4 seconds** (`CACHE_TTL_MS = 4_000`; bypassed with `?fresh=1` after trade execution or manual refresh).
+3. **Multi-market directory, per-group caching, and stale-data honesty ([`src/lib/pmamm/snapshot.ts`](src/lib/pmamm/snapshot.ts))**:
+   - `readGroupDirectory()` calls `client.fetchAllGroups()` through OrbitFlare to discover every 2–32 leg `GroupMarket` on the configured PREDICT program, sorts active groups first, and caches the directory for **15 seconds** (`DIRECTORY_CACHE_TTL_MS = 15_000`) with single-flight coalescing.
+   - `readGroupSnapshot()` accepts an optional `groupPda` override, deduplicates concurrent polls per group via `__sumoneSnapshotInFlightMap`, and caches fresh reads per group (up to 32 groups) for **4 seconds** (`CACHE_TTL_MS = 4_000`; bypassed with `?fresh=1` after trade execution or manual refresh).
    - `retryRpc()` retries transient OrbitFlare/RPC failures up to **3 times** with linear backoff (`250ms`, `500ms`).
    - If a fresh read fails after retries, `withStaleFallback()` serves the last confirmed snapshot for up to **120 seconds** (`STALE_TTL_MS = 120_000`) tagged with `stale: true`, `staleSince`, `staleReason`, HTTP `Warning: 110`, and `X-SumOne-Stale: 1`. After 120 seconds, it returns an error rather than masquerading old reserves as live.
 
@@ -308,7 +310,8 @@ npm run group:distort -- --leg 0 --side yes --amount 10 --yes
 
 | Route | Description |
 | --- | --- |
-| `GET /api/group` | Cached (4s) `GroupSnapshot` with per-leg probabilities, aggregate sum, coherence status, and keeper recommendation. Pass `?fresh=1` to bypass cache. |
+| `GET /api/group` | Cached (4s per group) `GroupSnapshot` with per-leg probabilities, aggregate sum, coherence status, and keeper recommendation. Supports `?group=<PDA>` to inspect/trade any PREDICT `GroupMarket` and `?fresh=1` to bypass cache. |
+| `GET /api/groups` | Cached (15s) `GroupDirectoryResponse` listing all categorical `GroupMarket` accounts (2–32 legs) discovered on devnet via `client.fetchAllGroups()`. Pass `?fresh=1` to bypass cache. |
 | `GET /api/health` | Queries `getBlockHeight`, `getSlot`, and `getLatestBlockhash` via OrbitFlare (or fallback RPC), returning provider, host, latency, block height, slot, blockhash, `orbitflareConfigured`, `groupConfigured`, and `clientRpcLeakWarning`. |
 
 On transient RPC failure after a successful read, `/api/group` serves the last good snapshot for up to **120 seconds** with `stale: true`, `staleSince`, `staleReason`, `Warning: 110`, and `X-SumOne-Stale: 1`. Beyond 120 seconds, it returns a structured error (`ApiErrorBody`) rather than stale data.
@@ -351,21 +354,23 @@ The Vitest suite (**27 tests** across `tests/keeper.test.ts`, `tests/keeper-reco
 src/
   app/
     api/
-      group/route.ts         Cached/single-flight PREDICT group snapshot endpoint
+      group/route.ts         Cached/single-flight PREDICT group snapshot endpoint (?group= & ?fresh=1)
+      groups/route.ts        On-chain PREDICT GroupMarket directory endpoint (fetchAllGroups)
       health/route.ts        OrbitFlare RPC health, slot, blockhash & leak-check endpoint
     globals.css              Dark theme tokens + wallet modal styling
     layout.tsx               Root layout + SolanaProvider wrapper
     page.tsx                 Dashboard entry page
-  components/                Dashboard, coherence gauge, keeper panel, trade preview,
+  components/                Dashboard, GroupSwitcherButton + GroupSwitcherModal,
+                             coherence gauge, keeper panel, trade preview,
                              market monitor, session chart, activity ledger, sidebar,
                              SolanaProvider + WalletPickerModal, ConnectWalletButton, WalletCard
   hooks/
     use-pmamm-client.ts      AnchorProvider + PmAmmClient hook for connected wallets
   lib/
     burner/                  Devnet burner keypair, balance reads, faucet helper & React hook
-    client/                  Group polling feed and sessionStorage activity hooks
-    pmamm/                   Server client, snapshot reader, keeper engine, live quotes,
-                             pm-AMM reserve/quote helpers, secret redaction, contracts
+    client/                  Group polling feed, group directory hook, sessionStorage activity
+    pmamm/                   Server client, snapshot & directory reader, API error helper,
+                             keeper engine, live quotes, pm-AMM helpers, redaction, contracts
     shims/empty-fs.ts        Browser Turbopack alias for @anchor-lang/core's dead fs branch
     wallet/                  Unified Connected + Burner ExecutionWallet hook
     config.ts                Server-only & browser-safe runtime config + OrbitFlare parsing
